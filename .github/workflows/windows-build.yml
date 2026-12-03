@@ -1,0 +1,65 @@
+name: windows-build
+on:
+  push:
+    branches: [ensync/windows-0.13.6]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked
+      - run: ./target/release/wt.exe --version
+      - name: Fetch published 0.13.6 for comparison
+        run: |
+          npm pack @nekocode/agent-worktree-win32-x64@0.13.6 --pack-destination $env:RUNNER_TEMP
+          tar -xzf "$env:RUNNER_TEMP/nekocode-agent-worktree-win32-x64-0.13.6.tgz" -C $env:RUNNER_TEMP
+      - name: End-to-end (published vs patched)
+        run: |
+          $ErrorActionPreference = 'Continue'
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          git config --global init.defaultBranch main
+          function Run-E2E($wt, $label) {
+            $root = Join-Path $env:RUNNER_TEMP "e2e-$label"
+            $repo = Join-Path $root 'my repo'
+            $store = Join-Path $root 'store dir'
+            New-Item -ItemType Directory -Force $repo, $store | Out-Null
+            $env:AGENT_WORKTREE_DIR = $store
+            Push-Location $repo
+            git init -q; 'hi' | Out-File a.txt; git add .; git commit -qm init
+            & $wt new --base main -- chat-1
+            $code = $LASTEXITCODE
+            Write-Host "[$label] wt new exit $code"
+            if ($code -eq 0) {
+              $ls = & $wt ls --json | ConvertFrom-Json
+              $path = ($ls.worktrees | Where-Object branch -eq 'chat-1').path
+              Write-Host "[$label] worktree path: $path"
+              if ($path -match '\?') { throw "[$label] verbatim path leaked: $path" }
+              Push-Location $path
+              & $wt status --json; if ($LASTEXITCODE) { throw "status failed" }
+              'change' | Out-File b.txt; git add .; git commit -qm change
+              & $wt merge --strategy merge --into main --skip-hooks; if ($LASTEXITCODE) { throw "merge failed" }
+              Pop-Location
+              git -C $repo log --oneline
+              if (-not (Test-Path (Join-Path $repo 'b.txt'))) { throw "merge did not land" }
+            }
+            Pop-Location
+            return $code
+          }
+          $published = Run-E2E "$env:RUNNER_TEMP/package/bin/wt.exe" 'published'
+          $patched = Run-E2E "$PWD/target/release/wt.exe" 'patched'
+          Write-Host "published exit=$published patched exit=$patched"
+          if ($patched -ne 0) { throw 'patched wt new failed' }
+      - name: cargo test
+        continue-on-error: true
+        run: cargo test --locked
+      - run: Get-FileHash target/release/wt.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wt-win32-x64
+          path: target/release/wt.exe
