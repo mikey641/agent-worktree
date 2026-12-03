@@ -49,12 +49,14 @@ jobs:
               if (-not (Test-Path (Join-Path $repo 'b.txt'))) { throw "merge did not land" }
             }
             Pop-Location
-            return $code
+            $script:codes[$label] = $code
           }
-          $published = Run-E2E "$env:RUNNER_TEMP/package/bin/wt.exe" 'published'
-          $patched = Run-E2E "$PWD/target/release/wt.exe" 'patched'
-          Write-Host "published exit=$published patched exit=$patched"
-          if ($patched -ne 0) { throw 'patched wt new failed' }
+          $script:codes = @{}
+          Run-E2E "$env:RUNNER_TEMP/package/bin/wt.exe" 'published' | Out-Host
+          Run-E2E "$PWD/target/release/wt.exe" 'patched' | Out-Host
+          Write-Host "published exit=$($codes.published) patched exit=$($codes.patched)"
+          if ($codes.published -eq 0) { throw 'published wt new unexpectedly succeeded: the repro is not reproducing' }
+          if ($codes.patched -ne 0) { throw 'patched wt new failed' }
       - name: cargo test
         continue-on-error: true
         run: cargo test --locked
